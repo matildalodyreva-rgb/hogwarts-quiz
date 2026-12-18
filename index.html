@@ -774,6 +774,8 @@
       Адрес почты посетителя не запрашивается.
     */
     const FORM_ENDPOINT = "https://formsubmit.app/f/r7n24x6jkk";
+    // Время загрузки страницы нужно FormSubmit для проверки времени заполнения.
+    const FORM_RENDERED_AT = Date.now();
 
     const questions = [
       {
@@ -1836,31 +1838,74 @@
       return lines.join("\n");
     }
 
+    function explainSendError(error, statusCode) {
+      const code = error?.code || "";
+      const messages = {
+        form_not_found: "FormSubmit не нашёл эту форму. Проверь, что форма существует и endpoint не менялся.",
+        form_inactive: "Форма FormSubmit отключена. Проверь её статус в личном кабинете сервиса.",
+        domain_not_allowed: "FormSubmit не разрешает отправку с этого сайта. Добавь matildalodyreva-rgb.github.io в Allowed domains в настройках формы.",
+        rate_limited: "Сервис временно ограничил отправку из-за большого числа запросов. Попробуй немного позже.",
+        captcha_failed: "FormSubmit не прошёл проверку защиты от спама. Проверь настройки защиты формы.",
+        bad_request: "FormSubmit не смог прочитать данные отправки. Попробуй пройти распределение ещё раз.",
+        internal_error: "На стороне FormSubmit произошла временная ошибка. Попробуй отправить ответы ещё раз.",
+        storage_quota_exceeded: "В FormSubmit закончилось доступное место для хранения отправок. Проверь тариф и хранилище формы."
+      };
+      if (messages[code]) return messages[code];
+      if (error?.name === "TypeError" || /failed to fetch|networkerror|load failed/i.test(error?.message || "")) {
+        return "Не удалось связаться с FormSubmit. Проверь интернет-соединение, блокировщик рекламы или попробуй другой браузер.";
+      }
+      if (error?.message) return `FormSubmit: ${error.message}`;
+      if (statusCode) return `Сервис FormSubmit вернул ошибку HTTP ${statusCode}.`;
+      return "Не удалось связаться с FormSubmit. Проверь интернет-соединение или попробуй другой браузер.";
+    }
+
     async function sendAnswers() {
       const status = $("sendStatus"), retry = $("retrySendBtn");
       if (sendAttempted) return;
-      if (FORM_ENDPOINT.includes("PASTE_YOUR_FORM_ID")) {
-        status.textContent = "Почтовая отправка ещё не подключена. Вставь endpoint своей формы FormSubmit в переменную FORM_ENDPOINT в начале скрипта.";
+      if (!FORM_ENDPOINT || FORM_ENDPOINT.includes("PASTE_YOUR_FORM_ID")) {
+        status.textContent = "Почтовая отправка ещё не подключена. Проверь endpoint формы FormSubmit.";
         retry.hidden = true;
         return;
       }
+
       sendAttempted = true;
       retry.hidden = true;
       status.textContent = "Отправляем ответы создателю сайта…";
-      const data = new FormData();
-      data.append("subject", `Новое распределение: ${houses[finalHouse].name}`);
-      data.append("name", "Ответы на распределение в Хогвартсе");
-      data.append("message", makeSubmissionText());
-      data.append("faculty", houses[finalHouse].name);
+
       try {
-        const response = await fetch(FORM_ENDPOINT, { method: "POST", headers: { Accept: "application/json" }, body: data });
-        let payload = {};
-        try { payload = await response.json(); } catch (_) { /* ответ может быть без JSON */ }
-        if (!response.ok || payload.ok === false) throw new Error(payload.error || `HTTP ${response.status}`);
+        const data = new FormData();
+        data.append("_subject", `Новое распределение: ${houses[finalHouse].name}`);
+        data.append("_gotcha", "");
+        data.append("_ts", String(FORM_RENDERED_AT));
+        data.append("name", "Ответы на распределение в Хогвартсе");
+        data.append("message", makeSubmissionText());
+        data.append("faculty", houses[finalHouse].name);
+
+        // Для FormData нельзя вручную задавать Content-Type: браузер добавляет boundary сам.
+        const response = await fetch(FORM_ENDPOINT, {
+          method: "POST",
+          headers: { Accept: "application/json" },
+          body: data
+        });
+
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch (_) {
+          throw new Error("Сервис вернул ответ, который не удалось прочитать. Попробуй отправить ещё раз.");
+        }
+
+        if (!response.ok || payload?.ok !== true) {
+          const apiError = payload?.error || {};
+          const error = new Error(apiError.message || `HTTP ${response.status}`);
+          error.code = apiError.code || "";
+          throw Object.assign(error, { statusCode: response.status });
+        }
+
         status.textContent = "Ответы отправлены! Спасибо за прохождение распределения.";
       } catch (error) {
         sendAttempted = false;
-        status.textContent = "Не получилось отправить ответы. Проверь подключение формы и попробуй ещё раз.";
+        status.textContent = explainSendError(error, error?.statusCode);
         retry.hidden = false;
       }
     }
